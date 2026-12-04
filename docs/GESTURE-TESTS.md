@@ -119,8 +119,9 @@ Nothing in a test depends on the device, its screen size or the user's setup
   them: `live.json` and `history.json` in
   `~/.local/state/omarchy/notifications/` whenever `history.json` exists,
   else 4.0's files there and in `history/`. A notification that only aged out
-  of 4.5's history during the run (`RETENTION_HOURS`, 24) is no loss; with
-  none to compare, or a file that couldn't be read, it says `not checked`.
+  of 4.5's history during the run (`RETENTION_HOURS`, 24) is no loss
+  (`owner_aged_out` counts them, next to `owner_before`); with none to
+  compare, or a file that couldn't be read, it says `not checked`.
 - **Do-not-disturb** during the run (`--loud` leaves it off): no sound or
   popup for the fictional notifications, and no popup over a screen being
   measured. It is read the way the shell's own tile reads it, `isDnd`

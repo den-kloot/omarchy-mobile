@@ -205,15 +205,23 @@ def stored_notifications(root=None):
     return found
 
 
+def aged_out(before, retention, now):
+    """The notifications from before the run that 4.5's history may have
+    dropped by now for their age alone (closed more than `retention` hours
+    before `now`): no loss of ours."""
+    if not before or not retention:
+        return set()
+    cutoff = now - retention * 3600
+    return {k for k, closed in before.items() if closed is not None and closed <= cutoff}
+
+
 def owner_notifications_kept(before, after, retention, now):
-    """Whether every notification from before the run is still kept: True,
-    False, or NOT_CHECKED when there was none to compare or a read failed.
-    One that only aged out of 4.5's history during the run (closed more than
-    `retention` hours before `now`) is no loss of ours."""
+    """Whether every notification from before the run is still kept, less
+    those that only aged out: True, False, or NOT_CHECKED when there was none
+    to compare or a read failed."""
     if before is None or after is None:
         return NOT_CHECKED
-    cutoff = now - retention * 3600 if retention else None
-    expected = {k for k, closed in before.items() if cutoff is None or closed is None or closed > cutoff}
+    expected = set(before) - aged_out(before, retention, now)
     if not expected:
         return NOT_CHECKED
     return expected <= set(after)
@@ -585,6 +593,7 @@ class Fixtures:
         self.dnd_before = None
         self.history_before = None
         self.history_kept = None
+        self.history_aged_out = None
         self.posted = 0
         self.dnd_during = self.dnd_after = None
         self.app = None
@@ -673,8 +682,9 @@ class Fixtures:
         that every notification the service kept before the run still is."""
         dismiss_fictional()
         time.sleep(1.0)
-        self.history_kept = owner_notifications_kept(self.history_before, stored_notifications(),
-                                                     retention_hours(), time.time())
+        retention, now = retention_hours(), time.time()
+        self.history_kept = owner_notifications_kept(self.history_before, stored_notifications(), retention, now)
+        self.history_aged_out = len(aged_out(self.history_before, retention, now))
 
     def restore(self):
         """Every step runs even when one before it fails; STATE goes only when
@@ -1189,7 +1199,9 @@ def main():
         "interrupted": interrupted,
         "error": error,
         "do_not_disturb": {"before": fx.dnd_before, "during": fx.dnd_during, "after": fx.dnd_after},
-        "notifications": {"posted": fx.posted, "owner_history_kept": fx.history_kept},
+        "notifications": {"posted": fx.posted,
+                          "owner_before": None if fx.history_before is None else len(fx.history_before),
+                          "owner_aged_out": fx.history_aged_out, "owner_history_kept": fx.history_kept},
         "cleanup": {"errors": fx.restore_errors, "touch_helper_left_running": bool(finger and finger.left_running)},
         "tests": [{k: r.get(k) for k in ("id", "name", "title", "expect", "result", "want", "got", "recents",
                                          "error", "evidence", "note", "temp_start", "temp_ready", "temp_gesture")}

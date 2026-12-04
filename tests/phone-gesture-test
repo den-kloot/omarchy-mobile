@@ -220,7 +220,8 @@ check(m.stored_notifications(n45) is None, "a file read half-written is no readi
 # limit took during it; "not checked" when there was nothing to compare.
 now = 100000.0
 before = {"nlive1": None, "nold2": now - 3600, "nold1": now - 25 * 3600}
-check(m.owner_notifications_kept(before, {"nlive1": None, "nold2": now - 3600}, 24, now) is True,
+check(m.owner_notifications_kept(before, {"nlive1": None, "nold2": now - 3600}, 24, now) is True
+      and m.aged_out(before, 24, now) == {"nold1"},
       "kept: one that aged out of 4.5's 24 hours in the meantime is no loss")
 check(m.owner_notifications_kept(before, {"nlive1": None}, 24, now) is False, "a notification gone is noticed")
 check(m.owner_notifications_kept({"a.json": None}, {}, None, now) is False, "on 4.0 too, which has no age limit")
@@ -456,7 +457,8 @@ python3 -I - "$w/out/results.json" <<'PY' || fail "results.json is written, with
 import json, sys
 r = json.load(open(sys.argv[1]))
 assert "isDnd" in r["error"] and r["tests"] == [] and r["cleanup"]["errors"] == [], r
-assert r["notifications"]["owner_history_kept"] == "not checked", r
+assert r["notifications"] == {"posted": 0, "owner_before": 0, "owner_aged_out": 0,
+                              "owner_history_kept": "not checked"}, r
 PY
 [[ ! -e $w/home/.local/state/phone-gesture-test/run.json ]] || fail "the run's record goes once all is back"
 ! grep -q "call notifications setDnd" "$w/home/calls" || fail "do-not-disturb is never set when it can't be read"
