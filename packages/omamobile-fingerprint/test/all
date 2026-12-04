@@ -26,6 +26,10 @@ rm -rf "$c"
 grep -c 'TA=g7.app' lib/omamobile-fp-chroot >/dev/null || fail "cheetah loads g7.app"
 grep -c 'TA=g7a.app' lib/omamobile-fp-chroot >/dev/null || fail "tegu loads g7a.app"
 grep -c 'keymint-service.rust.trusty' lib/omamobile-fp-chroot >/dev/null || fail "tegu runs the Rust KeyMint"
+grep -c 'TA=g7b.app' lib/omamobile-fp-chroot >/dev/null || fail "stallion loads g7b.app"
+grep -c '\*google,zumapro-stallion\*) echo stallion' lib/omamobile-fp-chroot >/dev/null || fail "stallion not detected"
+grep -c 'PANEL_NAME=google-staea MAP_STORES=1' lib/omamobile-fp-chroot >/dev/null || fail "the 10a's panel name, and it maps its stores"
+grep -c 'TOUCH_NAME="FocalTech FT3683U"' lib/omamobile-fp-chroot >/dev/null || fail "the 10a's touchscreen"
 # Each phone's panel name, overridable; Trusty's stores mapped only when their images exist.
 grep -c 'PANEL_NAME=sdc-s6e3hc4' lib/omamobile-fp-chroot >/dev/null || fail "cheetah's panel name"
 grep -c 'PANEL_NAME=google-tg4c' lib/omamobile-fp-chroot >/dev/null || fail "tegu's panel name"
@@ -47,12 +51,13 @@ grep -c 'PANEL=1080x2424 PANEL_HZ=120 PANEL_STATE="On: 1080x2424@120" LHBM_FIRST
 grep -c -- '--lhbm-first "\$LHBM_FIRST"' lib/omamobile-fp-chroot >/dev/null || fail "the runner passes the circle order"
 # Under set -u, each phone's case sets every value the spawn line uses.
 cases=$(sed -n '/^case \$DEVICE in/,/^esac/p' lib/omamobile-fp-chroot)
-for d in cheetah tegu panther; do
+for d in cheetah tegu stallion panther; do
   DEVICE=$d TOUCH_NAME=x bash -uc "$cases"'
     [[ -n $PANEL && -n $PANEL_HZ && -n $PANEL_STATE && -n $LHBM_FIRST && -n $TOUCH_NAME ]]' ||
     fail "$d: the case leaves a panel value unset"
 done
 grep -c '^ro.hardware=tegu$' lib/props-tegu.conf >/dev/null || fail "props-tegu.conf"
+grep -c '^ro.hardware=stallion$' lib/props-stallion.conf >/dev/null || fail "props-stallion.conf"
 grep -c '^ro.hardware=cheetah$' lib/props-cheetah.conf >/dev/null || fail "props-cheetah.conf"
 grep -c '^ro.hardware=panther$' lib/props-panther.conf >/dev/null || fail "props-panther.conf"
 # The Pixel 7: found by its board, the 7 Pro's TA, its own panel and touchscreen.
@@ -154,6 +159,19 @@ else
 fi
 rm -rf "$nsroot"
 
+# The namespace PID is the runner's own (2026-11-17): an awk wrote its own
+# PID, which was gone before ns or run used it.
+grep -q "awk '/^NSpid:/" lib/omamobile-fp-chroot && fail "the namespace PID is read by the shell itself, not a child"
+nsf=$(sed -n '/^ns_pid_record() {$/,/^}$/p' lib/omamobile-fp-chroot)
+[[ -n $nsf ]] || fail "ns_pid_record found"
+nsd=$(mktemp -d)
+bash -c 'NSPID=$1/ns.pid; die() { exit 1; }; '"$nsf"'; ns_pid_record; true; sleep 2' _ "$nsd" &
+nsp=$!
+for _ in $(seq 1 20); do [[ -s $nsd/ns.pid ]] && break; sleep 0.1; done
+[[ $(cat "$nsd/ns.pid" 2>/dev/null) == "$nsp" ]] || { kill "$nsp" 2>/dev/null; rm -rf "$nsd"; fail "ns.pid names the runner's shell ($nsp), not $(cat "$nsd/ns.pid" 2>/dev/null)"; }
+wait "$nsp"; rm -rf "$nsd"
+echo "ok - ns.pid names the runner, so ns and run can enter its namespace"
+
 if [[ ! -f prebuilt/omamobile-fp-shim.so ]]; then
   echo "ok - the rest # SKIP no bionic prebuilts in this checkout (built on the computer)"
   exit 0
@@ -180,6 +198,7 @@ for f in usr/lib/omamobile-fp/omamobile-fp-chroot usr/lib/omamobile-fp/omamobile
          usr/lib/omamobile-fp/omamobile-fp-ctl \
          usr/lib/omamobile-fp/props.conf usr/lib/omamobile-fp/omamobile-fp-shim.so \
          usr/lib/omamobile-fp/props-cheetah.conf usr/lib/omamobile-fp/props-tegu.conf \
+         usr/lib/omamobile-fp/props-stallion.conf \
          usr/lib/omamobile-fp/props-panther.conf \
          usr/lib/omamobile-fp/omamobile-fp-bridge usr/lib/systemd/system/omamobile-fp.service \
          usr/lib/systemd/system/fprintd.service.d/omamobile-udfps.conf; do
@@ -192,9 +211,12 @@ done
 # on by default, with this runner: the package itself enables the unit
 [[ $(readlink "$stage/usr/lib/systemd/system/multi-user.target.wants/omamobile-fp.service") == ../omamobile-fp.service ]] ||
   fail "the package enables omamobile-fp (vendor wants link)"
+# Only what systemd-analyze says about the staged unit counts: it also loads the
+# host's own units, and a warning about one of those (they begin with the host's
+# unit path) failed the nightly publish on the build host on 2026-11-18.
 if command -v systemd-analyze >/dev/null; then
   out=$(systemd-analyze verify --man=no "$stage/usr/lib/systemd/system/omamobile-fp.service" 2>&1 || true)
-  out=$(grep -v -e 'not executable' -e 'No such file' -e 'is not a regular file' -e '^$' <<<"$out" || true)
+  out=$(grep -v -e '^/usr/lib/systemd/' -e '^/lib/systemd/' -e '^/etc/systemd/' -e '^/run/systemd/' -e 'not executable' -e 'No such file' -e 'is not a regular file' -e '^$' <<<"$out" || true)
   [[ -z $out ]] || fail "unit: $out"
 fi
 echo "omamobile-fingerprint: ok"
