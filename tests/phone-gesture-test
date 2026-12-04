@@ -6,10 +6,15 @@
 # shift into evidence (with the numbers the 9a measured), the touch points
 # taken from the output and the page's window, the preconditions that keep a
 # test to the screen it claims (home, over an app, no on-screen keyboard),
-# how many fictional notifications fit in the history, and the cleanup: a
-# hang-up ends a run through it, the sudo password never reaches a child or
-# the helper's stdin, and what a run that couldn't clean up left is put back
-# at the next start.
+# how many fictional notifications fit in the history, the owner's
+# notifications read the way the shade reads them (Omarchy 4.5's live.json
+# and history.json, 4.0's files), do-not-disturb through the service's real
+# calls (4.5 isDnd, 4.0 dndState), the lock check that goes on only for
+# "false", and the cleanup: a hang-up ends a run through it, the sudo
+# password never reaches a child or the helper's stdin, and what a run that
+# couldn't clean up left is put back at the next start. Last, the whole tool
+# against stand-in commands: no answer to the lock check refuses the run, and
+# a setup step that fails ends in one line and a results.json.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
@@ -23,7 +28,7 @@ tools/phone-gesture-test --help | grep -c 'usage:' >/dev/null || fail "phone-ges
 pass "phone-gesture-test --help"
 
 GESTURE_TEST_SUDO_PW=not-a-password python3 -I - tools/phone-gesture-test <<'EOF'
-import importlib.machinery, importlib.util, json, os, random, signal, subprocess, sys, tempfile
+import atexit, importlib.machinery, importlib.util, json, os, random, shutil, signal, subprocess, sys, tempfile
 
 sys.dont_write_bytecode = True  # -I ignores PYTHONDONTWRITEBYTECODE: no tools/__pycache__
 loader = importlib.machinery.SourceFileLoader("pgt", sys.argv[1])
@@ -37,6 +42,19 @@ def check(ok, what):
         print("not ok - " + what, file=sys.stderr)
         sys.exit(1)
     print("ok - " + what)
+
+
+def scratch():
+    """A temporary directory, removed when the test ends, passed or not."""
+    d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, True)
+    return d
+
+
+# A pid no process can have: one above the kernel's pid_max.
+with open("/proc/sys/kernel/pid_max") as f:
+    NO_PID = int(f.read()) + 1
+real_lock_answer, real_sh = m.lock_answer, m.sh
 
 
 # A list that moved up by 200 rows lines up with itself at a shift of 200
@@ -107,7 +125,7 @@ app_page = dict(home_page, h=821)
 osk = {"level": 2, "ns": "osk", "x": 0, "y": 623, "w": 405, "h": 242}
 open_wifi = {"wifiPanel": True}
 m.clients_on = lambda ws: []
-m.screen_locked = lambda: False
+m.lock_answer = lambda: "false"
 check(m.precondition(t["01"], open_wifi, [home_page], "9", geo) == [], "home: no window, no strip, the page reaches the bottom")
 check(m.precondition(t["01"], open_wifi, [home_page, strip], "9", geo) != [], "home: a home strip is refused")
 check(m.precondition(t["01"], {"wifiPanel": False}, [home_page], "9", geo) != [], "a page that isn't open is refused")
@@ -122,10 +140,29 @@ check(m.precondition(t["06"], dict(sheet, notifications=3), [], "9", geo) != [],
 check(m.precondition(t["06"], dict(sheet, notifications=8), [], "9", geo) == [], "and runs with 8")
 recents = {"level": 3, "ns": "omamobile-switcher", "x": 0, "y": 0, "w": 405, "h": 909}
 check(m.precondition(t["01"], open_wifi, [home_page, recents], "9", geo) != [], "a test doesn't start with Recents open")
-m.screen_locked = lambda: True
+m.lock_answer = lambda: "true"
 check("the screen is locked" in m.precondition(t["01"], open_wifi, [home_page], "9", geo),
       "the lock is checked before every gesture, not only at the start")
-m.screen_locked = lambda: False
+# Only exactly "false" lets a gesture through: no answer, or anything else
+# the shell might print, is a SKIP.
+for answer, why in (("", "the shell didn't answer lock status"),
+                    ("Function not found.", "the shell's lock status is 'Function not found.', not \"false\""),
+                    ("False", "the shell's lock status is 'False', not \"false\"")):
+    m.lock_answer = lambda: answer
+    check(why in m.precondition(t["01"], open_wifi, [home_page], "9", geo),
+          "the lock check refuses the answer %r" % answer)
+
+
+def no_answer(*cmd, **kw):
+    raise RuntimeError("%s gave no answer in 30 s" % " ".join(cmd))
+
+
+m.sh = no_answer
+check(real_lock_answer() == "", "a shell that doesn't answer in time reads as no answer")
+m.sh = lambda *cmd, **kw: "false\n"
+check(real_lock_answer() == "false", "and \"false\" with its newline is \"false\"")
+m.sh = real_sh
+m.lock_answer = lambda: "false"
 for ns in m.CALL_NS:
     call = {"level": 3, "ns": ns, "x": 0, "y": 0, "w": 405, "h": 120}
     check("a call's screen is up" in m.precondition(t["01"], open_wifi, [home_page, call], "9", geo),
@@ -145,8 +182,72 @@ check(m.notes_to_post(8, 10, 2) == 6, "with 2 of 10 taken, 6 fit and 2 stay free
 check(m.notes_to_post(8, 10, 0) == 8, "with an empty history, all 8")
 check(m.notes_to_post(8, 10, 9) == 0 and m.notes_to_post(8, 10, 12) == 0, "with a full history, none")
 
+# The history's room and age limit, from the service's own source: Omarchy
+# 4.5's Store.js, else 4.0's Service.qml.
+real_shell = m.OMARCHY_SHELL
+svc = scratch()
+os.makedirs(svc + "/plugins/notifications")
+m.OMARCHY_SHELL = svc
+check(m.history_limit() == 10 and m.retention_hours() is None, "no service source: 10, and no age limit")
+open(svc + "/plugins/notifications/Service.qml", "w").write("  property int historyLimit: 10\n")
+check(m.history_limit() == 10 and m.retention_hours() is None, "Omarchy 4.0: historyLimit from Service.qml")
+open(svc + "/plugins/notifications/Store.js", "w").write("var LIVE_LIMIT = 100\nvar HISTORY_LIMIT = 100\nvar RETENTION_HOURS = 24\n")
+check(m.history_limit() == 100 and m.retention_hours() == 24, "Omarchy 4.5: HISTORY_LIMIT and RETENTION_HOURS from Store.js")
+m.OMARCHY_SHELL = real_shell
+check(m.notes_to_post(8, 100, 26) == 8, "4.5's 100 rows leave room for all 8 next to 26")
+
+# The owner's notifications, read the way the shade reads them: on 4.5 the
+# rows of live.json and history.json by key, with when each closed.
+n45 = scratch()
+open(n45 + "/live.json", "w").write(json.dumps([{"key": "nlive1", "ts": 1000, "summary": "on screen"}]) + "\n")
+open(n45 + "/history.json", "w").write(json.dumps([{"key": "nold2", "ts": 900, "closed_ts": 950},
+                                                     {"key": "nold1", "ts": 800, "closed_ts": 850}]) + "\n")
+os.makedirs(n45 + "/history")  # a 4.0 directory left behind is not what 4.5 reads
+open(n45 + "/history/1-1.json", "w").write("{}\n")
+check(m.stored_notifications(n45) == {"nlive1": None, "nold2": 950, "nold1": 850},
+      "Omarchy 4.5: live.json and history.json, by key, with when each closed")
+n40 = scratch()
+os.makedirs(n40 + "/history")
+open(n40 + "/1700000000001-7.json", "w").write("{}\n")
+open(n40 + "/history/1700000000000-6.json", "w").write("{}\n")
+check(m.stored_notifications(n40) == {"1700000000001-7.json": None, "1700000000000-6.json": None},
+      "Omarchy 4.0: the files on screen and in history/")
+check(m.stored_notifications(n40 + "/none") == {}, "no directory: nothing kept")
+open(n45 + "/history.json", "w").write('[{"key": "nold2", "ts"')
+check(m.stored_notifications(n45) is None, "a file read half-written is no reading")
+
+# Kept or not: every notification from before the run, less those 4.5's age
+# limit took during it; "not checked" when there was nothing to compare.
+now = 100000.0
+before = {"nlive1": None, "nold2": now - 3600, "nold1": now - 25 * 3600}
+check(m.owner_notifications_kept(before, {"nlive1": None, "nold2": now - 3600}, 24, now) is True,
+      "kept: one that aged out of 4.5's 24 hours in the meantime is no loss")
+check(m.owner_notifications_kept(before, {"nlive1": None}, 24, now) is False, "a notification gone is noticed")
+check(m.owner_notifications_kept({"a.json": None}, {}, None, now) is False, "on 4.0 too, which has no age limit")
+check(m.owner_notifications_kept({}, {"nnew": None}, 24, now) == m.NOT_CHECKED,
+      "nothing before the run: not checked, rather than true")
+check(m.owner_notifications_kept({"nold1": now - 25 * 3600}, {}, 24, now) == m.NOT_CHECKED,
+      "only notifications that aged out: not checked")
+check(m.owner_notifications_kept(None, {}, 24, now) == m.NOT_CHECKED
+      and m.owner_notifications_kept(before, None, 24, now) == m.NOT_CHECKED, "a failed read: not checked")
+
+# How many are posted, from what was read before the run.
+sent = []
+real_limit = m.history_limit
+m.sh, m.history_limit = (lambda *cmd, **kw: sent.append(cmd) or ""), (lambda: 100)
+fx = object.__new__(m.Fixtures)
+fx.rec, fx.posted, fx.history_before = {}, 0, {"n%d" % i: None for i in range(26)}
+fx.save = lambda **changes: fx.rec.update(changes)
+fx.post_notifications(8)
+check(fx.posted == 8 and len(sent) == 8 and fx.rec == {"posted": 8}, "26 of 100 kept: all 8 are posted")
+sent.clear()
+fx.history_before = None
+fx.post_notifications(8)
+check(fx.posted == 0 and sent == [], "a history that couldn't be read counts as full: none are posted")
+m.sh, m.history_limit = real_sh, real_limit
+
 # The commands a run needs are checked at its start, with their packages.
-empty = tempfile.mkdtemp()
+empty = scratch()
 need = m.needed_tools([t["01"], t["07"], t["05"]], False, False)
 check({"foot", "grim", "magick", "notify-send", "sudo"} <= need and "wf-recorder" not in need,
       "a run needs foot, grim, magick, notify-send and sudo for these tests")
@@ -208,18 +309,31 @@ signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 # What a run that couldn't clean up left is put back at the next start, from
 # its record; each step checks how things are now.
-d = tempfile.mkdtemp()
+d = scratch()
 m.STATE, m.CONF = d + "/state/run.json", d + "/quicksettings.json"
 m.CONF_ASIDE, m.SEEN = m.CONF + ".gesture-test-aside", d + "/notifications-seen"
 dnd = {"state": "on"}
 dismissed = []
 rows = [{"app": m.NOTES_APP, "key": 3}, {"app": "Signal", "key": 4}, {"app": m.NOTES_APP, "key": 5}]
+# The calls of Omarchy 4.5's notification service (shell/plugins/
+# notifications/Service.qml, its ShellIpc), and 4.0's read, dndState, instead
+# of isDnd. qs answers any other name with "Function not found." and exit 0,
+# so a call the service doesn't have reads as an answer: the stand-in does
+# the same, and a renamed call fails here.
+SERVICE_45 = {"ping", "probe", "forget", "isDnd", "toggleDnd", "setDnd", "act", "dismissOne", "dismissAll",
+              "invokeLast", "invokeAction", "keyboard", "showHistory", "dismiss", "count", "expand"}
+SERVICE_40 = SERVICE_45 - {"isDnd"} | {"dndState"}
+service = {"calls": SERVICE_45}
 
 
 def fake_notifications(method, arg=None):
+    if method not in service["calls"]:
+        return "Function not found."
     if method == "setDnd":
-        dnd["state"] = arg
-    return dnd["state"]
+        dnd["state"] = "on" if str(arg).lower() in ("on", "true", "1", "yes") else "off"
+    if method in ("isDnd", "dndState", "setDnd", "toggleDnd"):
+        return dnd["state"]
+    return "ok"
 
 
 def fake_qs(method, arg=""):
@@ -238,8 +352,31 @@ m.hypr = lambda what: {"name": screen["ws"]}
 m.focus = lambda ws: screen.update(ws=ws)
 m.clients_on = lambda ws: []
 check(m.read_state() is None, "no record, no earlier run")
-m.write_state({"pid": 999999, "started": "then", "seen_before": "100\n", "dnd_before": "off",
-               "tiles_aside": True, "app_pid": 999999, "posted": 2})
+
+# Do-not-disturb as the shell's own tile reads it: isDnd (4.5), else
+# dndState (4.0).
+check(m.dnd_state() == "on", "Omarchy 4.5: do-not-disturb read with isDnd")
+service["calls"] = SERVICE_40
+check(m.dnd_state() == "on", "Omarchy 4.0: read with dndState")
+service["calls"] = SERVICE_45 - {"isDnd"}
+check(m.dnd_state() == "Function not found.", "neither: the service's answer, for the message")
+fx = object.__new__(m.Fixtures)
+fx.want_quiet, fx.dnd_before, fx.dnd_during, fx.rec = True, None, None, {}
+fx.save = lambda **changes: fx.rec.update(changes)
+try:
+    fx.quiet()
+    check(False, "a service without either read stops the run before anything changes")
+except RuntimeError as e:
+    check("isDnd" in str(e) and "--loud" in str(e) and fx.rec == {},
+          "a service without either read stops the run before anything changes")
+service["calls"] = SERVICE_45
+dnd["state"] = "off"
+fx.quiet()
+check(fx.dnd_before == "off" and fx.dnd_during == "on" and dnd["state"] == "on" and fx.rec == {"dnd_before": "off"},
+      "Omarchy 4.5: do-not-disturb on for the run, recorded as off before it")
+dnd["state"] = "on"
+m.write_state({"pid": NO_PID, "started": "then", "seen_before": "100\n", "dnd_before": "off",
+               "tiles_aside": True, "app_pid": NO_PID, "posted": 2})
 open(m.CONF_ASIDE, "w").write("{}")
 open(m.SEEN, "w").write("200\n")
 rec = m.read_state()
@@ -270,7 +407,57 @@ check(not m.ours(os.getpid(), "no-such-program") and m.ours(os.getpid(), "python
       "a recorded pid counts only while its command line is the suite's")
 open(m.STATE, "w").write("garbage")
 check(m.read_state() == {}, "an unreadable record still counts as a run that didn't clean up")
-m.write_state({"pid": 999999, "started": "then"})
+m.write_state({"pid": NO_PID, "started": "then"})
 m.recover(m.read_state())
 check(m.read_state() is None, "recover removes the record")
 EOF
+
+# The whole tool, against stand-ins for every command it runs and a home of
+# its own. "omarchy-shell lock isLocked" answers what LOCK says, and qs is
+# Omarchy 4.5's service with its isDnd renamed away.
+w=$(mktemp -d)
+trap 'rm -rf "$w"' EXIT
+mkdir -p "$w/bin" "$w/home" "$w/run"
+cat >"$w/bin/stand-in" <<'SH'
+#!/bin/bash
+printf '%s\n' "$(basename "$0") $*" >>"$HOME/calls"
+case "$(basename "$0") $*" in
+  "hyprctl -j monitors") echo '[{"name":"DSI-1","focused":true,"transform":0,"width":1080,"height":2424,"scale":2.666667}]' ;;
+  "hyprctl -j activeworkspace") echo '{"name":"1"}' ;;
+  "hyprctl -j clients") echo '[]' ;;
+  "omarchy-shell lock isLocked") printf '%s' "$LOCK" ;;
+  "omarchy-shell shell call omamobile.quicksettings notificationRows"*) echo '[]' ;;
+  "qs ipc "*" call notifications "*) echo "Function not found." ;;
+  "pacman -Q omamobile-shell") echo "omamobile-shell 0.2.200-1" ;;
+esac
+exit 0
+SH
+chmod +x "$w/bin/stand-in"
+for c in hyprctl omarchy-shell qs grim magick foot notify-send wf-recorder sudo pacman; do ln -s stand-in "$w/bin/$c"; done
+run() {
+  env -i HOME="$w/home" XDG_RUNTIME_DIR="$w/run" HYPRLAND_INSTANCE_SIGNATURE=x WAYLAND_DISPLAY=wayland-x \
+    PATH="$w/bin:/usr/bin:/bin" LOCK="$1" python3 -I tools/phone-gesture-test --out "$w/out" 01
+}
+set +e
+out=$(run "" 2>&1); rc=$?
+set -e
+[[ $rc != 0 && $out == *"the shell didn't answer lock status; not starting"* ]] \
+  || fail "no answer to the lock check refuses the run at its start ($rc: $out)"
+[[ ! -e $w/home/.local/state/phone-gesture-test/run.json && ! -e $w/out ]] \
+  || fail "a refused run changes nothing"
+pass "no answer to the lock check refuses the run at its start, and nothing changes"
+set +e
+out=$(run false 2>&1); rc=$?
+set -e
+[[ $rc == 2 && $out != *Traceback* ]] || fail "a setup step that fails ends in one line, not a traceback ($rc: $out)"
+grep -c "stopped after 0 of 1 tests: the notification service doesn't answer isDnd or dndState ('Function not found.'); use --loud" <<<"$out" >/dev/null \
+  || fail "the line says which step and why ($out)"
+python3 -I - "$w/out/results.json" <<'PY' || fail "results.json is written, with the error"
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert "isDnd" in r["error"] and r["tests"] == [] and r["cleanup"]["errors"] == [], r
+assert r["notifications"]["owner_history_kept"] == "not checked", r
+PY
+[[ ! -e $w/home/.local/state/phone-gesture-test/run.json ]] || fail "the run's record goes once all is back"
+! grep -q "call notifications setDnd" "$w/home/calls" || fail "do-not-disturb is never set when it can't be read"
+pass "a setup step that fails: one line, results.json with the error, everything put back"

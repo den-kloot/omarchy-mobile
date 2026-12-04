@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Gesture tests on the phone
 
 `tools/phone-gesture-test` runs swipe scenarios on the quick-settings pages
@@ -93,9 +94,10 @@ Nothing in a test depends on the device, its screen size or the user's setup
   from the layers: on "home" no window and no home strip, with the page
   reaching the screen's bottom; over an "app" the home strip shown and the
   page ending where it begins; no on-screen keyboard and no Recents; the
-  screen not locked and no call's screen up (`omamobile-call`,
-  `omamobile-call-top`). These are checked before every gesture, since a run
-  takes minutes. 03 and 04 also need the
+  shell answering `false` to `omarchy-shell lock isLocked` (no answer, or any
+  other, counts as locked: a swipe must never land on the lock screen) and
+  no call's screen up (`omamobile-call`, `omamobile-call-top`). These are
+  checked before every gesture, since a run takes minutes. 03 and 04 also need the
   Wi-Fi list to reach the strip (they are about the end of the list); with
   only a few networks in range it doesn't. A failed precondition is a
   **SKIP**, neither a pass nor a fail.
@@ -106,14 +108,25 @@ Nothing in a test depends on the device, its screen size or the user's setup
 
 - **Fictional notifications** for the shade's tests (05, 06), never more than
   the notification history has room for, less two slots for real ones that
-  arrive during the run: the service keeps only its newest `historyLimit`
-  (10) files and deletes the rest. Afterwards the suite takes its own out
-  again the way a swipe on the shade does (`dismissNotification`) and puts
-  the bar's unread mark back; `results.json` says whether every history file
-  from before the run is still there.
+  arrive during the run: the service keeps only its newest closed
+  notifications and drops the rest. Omarchy 4.5 keeps `HISTORY_LIMIT` (100)
+  rows in `history.json` (its `Store.js`), 4.0 kept `historyLimit` (10)
+  files in `history/`; the suite reads the number from the service's own
+  source. Afterwards it takes its own out again the way a swipe on the shade
+  does (`dismissNotification`) and puts the bar's unread mark back.
+  `results.json` (`owner_history_kept`) says whether every notification the
+  service kept before the run is still there, read the way the shade reads
+  them: `live.json` and `history.json` in
+  `~/.local/state/omarchy/notifications/` whenever `history.json` exists,
+  else 4.0's files there and in `history/`. A notification that only aged out
+  of 4.5's history during the run (`RETENTION_HOURS`, 24) is no loss; with
+  none to compare, or a file that couldn't be read, it says `not checked`.
 - **Do-not-disturb** during the run (`--loud` leaves it off): no sound or
   popup for the fictional notifications, and no popup over a screen being
-  measured. The previous setting is put back.
+  measured. It is read the way the shell's own tile reads it, `isDnd`
+  (Omarchy 4.5), else `dndState` (4.0); if neither answers `on` or `off`, the
+  run stops before anything else changes and says so. The previous setting is
+  put back.
 - **A cool phone:** above 75 °C the phone throttles and delivers touches late
   or in one burst, and a drag then looks like a jump (seen on the 9a at
   89-92 °C, with `--record`). Each test waits until the hottest thermal zone
@@ -130,6 +143,11 @@ link drops) all end a run through the same cleanup, which then runs to its
 end: a second signal doesn't cut it short, and each of its commands has a
 timeout. `results.json` is written all the same, with `interrupted` naming the
 signal.
+
+A setup step that fails (the tile layout, two free workspaces, do-not-disturb,
+the touchscreen, the test terminal) ends the run the same way: one line
+naming what failed, the cleanup, and `results.json` with the reason in
+`error`; the exit status is 2.
 
 A run that never gets to its cleanup (SIGKILL, a crash, a power cut) leaves
 its record, `~/.local/state/phone-gesture-test/run.json`. Each change is
@@ -167,7 +185,8 @@ notifications included: look before you share them.
   so it assumes a dark theme.
 - 05 starts at half the screen's height, where the shade card's header is
   with the sheet collapsed; `gesture.png` shows where it landed.
-- One output, portrait (it refuses a rotated display or a locked screen).
+- One output, portrait (it refuses a rotated display, and a screen that is
+  locked or whose lock state the shell doesn't give).
 - `sudo` for `/dev/uinput`: a ticket first (`sudo -v`, which asks once), then
   the helper under `sudo -n`, so its stdin only ever carries swipes.
   `GESTURE_TEST_SUDO_PW` gives the password for an unattended run; it is

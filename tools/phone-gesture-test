@@ -126,10 +126,15 @@ NOTE_TEXTS = [
     ("Seven", "Fictional, posted to fill the shade."),
     ("The eighth fictional notification", "Last one."),
 ]
-HISTORY = os.path.expanduser("~/.local/state/omarchy/notifications/history")
+# Where Omarchy's notification service keeps its notifications: on 4.5 two
+# files, live.json (on screen) and history.json (closed, newest first), each
+# one line holding a JSON array of rows with a key; on 4.0 one file per
+# notification, on screen in the directory itself, closed in history/.
+NOTES_DIR = os.path.expanduser("~/.local/state/omarchy/notifications")
 OMARCHY_SHELL = "/usr/share/omarchy/shell"
 SEEN = os.path.expanduser("~/.local/state/omamobile/notifications-seen")  # the bar's unread mark
 HEADROOM = 2  # history slots left free for real notifications that arrive during a run
+NOT_CHECKED = "not checked"  # results.json, when there was no notification to compare
 # What a run is about to change, written before each change and removed once
 # everything is back (Fixtures.save, put_back).
 STATE = os.path.expanduser("~/.local/state/phone-gesture-test/run.json")
@@ -141,15 +146,77 @@ TOOLS = {"hyprctl": "hyprland", "omarchy-shell": "omarchy-shell", "qs": "quicksh
 THERMAL_LIMIT = 75.0  # deg C: above it the phone throttles and touches arrive late; wait it out
 
 
-def history_limit():
-    """The notification service keeps only its newest historyLimit files and
-    deletes the rest, so posting more than there is room for would push the
-    owner's own notifications out for good."""
+def service_number(name, pattern):
+    """A number from the notification service's own source, or None."""
     try:
-        with open(OMARCHY_SHELL + "/plugins/notifications/Service.qml") as f:
-            return int(re.search(r"historyLimit:\s*(\d+)", f.read()).group(1))
+        with open(OMARCHY_SHELL + "/plugins/notifications/" + name) as f:
+            return int(re.search(pattern, f.read()).group(1))
     except (OSError, AttributeError):
-        return 10
+        return None
+
+
+def history_limit():
+    """The notification service keeps only its newest closed notifications and
+    drops the rest (Omarchy 4.5: HISTORY_LIMIT rows in Store.js; 4.0:
+    historyLimit files in Service.qml), so posting more than there is room for
+    would push the owner's own notifications out for good."""
+    for name, pattern in (("Store.js", r"\bHISTORY_LIMIT\s*=\s*(\d+)"),
+                          ("Service.qml", r"historyLimit:\s*(\d+)")):
+        n = service_number(name, pattern)
+        if n is not None:
+            return n
+    return 10
+
+
+def retention_hours():
+    """Omarchy 4.5 also drops closed notifications older than RETENTION_HOURS
+    whenever it adds one; 4.0 has no such rule (None)."""
+    return service_number("Store.js", r"\bRETENTION_HOURS\s*=\s*(\d+)")
+
+
+def stored_notifications(root=None):
+    """Every notification the service keeps, read the way the shade reads them
+    (omamobile.quicksettings notificationsRead): live.json and history.json
+    whenever history.json exists, else 4.0's files in the directory and in
+    history/. Maps each one's key (4.0: its file name) to when it was closed
+    (history.json's closed_ts, seconds) or None. None when a file can't be
+    read whole: the service replaces it while we read, say."""
+    root = root or NOTES_DIR
+    found = {}
+    if os.path.exists(os.path.join(root, "history.json")):
+        for name in ("live.json", "history.json"):
+            try:
+                with open(os.path.join(root, name)) as f:
+                    rows = json.loads(f.read() or "[]")
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                return None
+            if not isinstance(rows, list):
+                return None
+            for r in rows:
+                if isinstance(r, dict) and isinstance(r.get("key"), str):
+                    closed = r.get("closed_ts") if name == "history.json" else None
+                    found[r["key"]] = closed if isinstance(closed, (int, float)) else None
+        return found
+    for d in (root, os.path.join(root, "history")):
+        if os.path.isdir(d):
+            found.update((f, None) for f in os.listdir(d) if f.endswith(".json"))
+    return found
+
+
+def owner_notifications_kept(before, after, retention, now):
+    """Whether every notification from before the run is still kept: True,
+    False, or NOT_CHECKED when there was none to compare or a read failed.
+    One that only aged out of 4.5's history during the run (closed more than
+    `retention` hours before `now`) is no loss of ours."""
+    if before is None or after is None:
+        return NOT_CHECKED
+    cutoff = now - retention * 3600 if retention else None
+    expected = {k for k, closed in before.items() if cutoff is None or closed is None or closed > cutoff}
+    if not expected:
+        return NOT_CHECKED
+    return expected <= set(after)
 
 
 # ------------------------------------------------------------------ plumbing
@@ -212,6 +279,19 @@ def notifications(method, arg=None):
     return sh("qs", "ipc", "-p", OMARCHY_SHELL, "call", "notifications", method, *([arg] if arg else [])).strip()
 
 
+def dnd_state():
+    """Do-not-disturb, "on" or "off": isDnd on Omarchy 4.5, dndState on 4.0, in
+    that order, as the shell's own tile asks. qs answers a function the
+    service doesn't have with "Function not found." and exit 0; if neither
+    gives on or off, the last answer, for the message."""
+    answer = ""
+    for method in ("isDnd", "dndState"):
+        answer = notifications(method)
+        if answer in ("on", "off"):
+            return answer
+    return answer
+
+
 def shell_build():
     """Which shell ran: the package, and a hash of the quick-settings QML it
     loaded (two builds can carry the same version)."""
@@ -262,8 +342,27 @@ def focus(ws):
     dispatch('hl.dsp.focus({ workspace = "%s" })' % ws)
 
 
-def screen_locked():
-    return sh("omarchy-shell", "lock", "isLocked").strip() == "true"
+def lock_answer():
+    """What the shell says to `lock isLocked`: "true", "false", or anything
+    else when it doesn't answer (no OMARCHY_PATH, a shell that hangs)."""
+    try:
+        return sh("omarchy-shell", "lock", "isLocked").strip()
+    except RuntimeError:  # no answer within sh()'s timeout
+        return ""
+
+
+def lock_problem():
+    """None only when the shell says the screen is not locked, in exactly those
+    words; otherwise why not. No answer counts as locked: a swipe must never
+    land on the lock screen."""
+    answer = lock_answer()
+    if answer == "false":
+        return None
+    if answer == "true":
+        return "the screen is locked"
+    if not answer:
+        return "the shell didn't answer lock status"
+    return "the shell's lock status is %r, not \"false\"" % answer[:60]
 
 
 CLEANUP_TOOLS = {"hyprctl", "omarchy-shell", "qs"}  # all that --cleanup uses
@@ -406,7 +505,7 @@ def put_back(rec):
     got to, or one already undone, changes nothing. Returns what it did, one
     line each."""
     done = []
-    if rec.get("dnd_before") == "off" and notifications("dndState") == "on":
+    if rec.get("dnd_before") == "off" and dnd_state() == "on":
         notifications("setDnd", "off")
         done.append("do-not-disturb off again (it was off before that run)")
     if rec.get("tiles_aside") and os.path.exists(CONF_ASIDE):
@@ -492,9 +591,9 @@ class Fixtures:
         self.home_ws = self.app_ws = None
         self.restore_errors = []
         self.start_ws = hypr("activeworkspace")["name"]
-        # The owner's notification history and the bar's unread mark, checked
-        # and put back at the end of every run.
-        self.history_before = sorted(os.listdir(HISTORY)) if os.path.isdir(HISTORY) else []
+        # The owner's notifications and the bar's unread mark, checked and put
+        # back at the end of every run.
+        self.history_before = stored_notifications()
         try:
             with open(SEEN) as f:
                 self.seen_before = f.read()
@@ -544,22 +643,25 @@ class Fixtures:
         notifications, and no popup over the screen being measured."""
         if not self.want_quiet:
             return
-        state = notifications("dndState")
+        state = dnd_state()
         if state not in ("on", "off"):
-            raise RuntimeError("the notification service doesn't answer dndState (%r); use --loud" % state)
+            raise RuntimeError("the notification service doesn't answer isDnd or dndState (%r); use --loud" % state)
         self.dnd_before = state
         if state == "off":
             self.save(dnd_before="off")
             notifications("setDnd", "on")
-        self.dnd_during = notifications("dndState")
+        self.dnd_during = dnd_state()
         if self.dnd_during != "on":
             raise RuntimeError("do-not-disturb didn't turn on (%r); use --loud" % self.dnd_during)
 
     def post_notifications(self, want):
         """Fictional notifications for the shade's tests, never more than the
-        history has room for, less HEADROOM: the service deletes its oldest
-        files beyond historyLimit, and those would be the owner's."""
-        n = notes_to_post(want, history_limit(), len(self.history_before))
+        history has room for, less HEADROOM: the service drops its oldest
+        beyond history_limit(), and those would be the owner's."""
+        limit = history_limit()
+        # A history that couldn't be read counts as full: none are posted.
+        kept = limit if self.history_before is None else len(self.history_before)
+        n = notes_to_post(want, limit, kept)
         self.save(posted=n)
         for title, body in NOTE_TEXTS[:n]:
             sh("notify-send", "--app-name=" + NOTES_APP, title, body)
@@ -568,11 +670,11 @@ class Fixtures:
 
     def forget_notifications(self):
         """Take the suite's notifications out of the shade again, then check
-        that every history file that was there before the run still is."""
+        that every notification the service kept before the run still is."""
         dismiss_fictional()
         time.sleep(1.0)
-        now = set(os.listdir(HISTORY)) if os.path.isdir(HISTORY) else set()
-        self.history_kept = set(self.history_before) <= now
+        self.history_kept = owner_notifications_kept(self.history_before, stored_notifications(),
+                                                     retention_hours(), time.time())
 
     def restore(self):
         """Every step runs even when one before it fails; STATE goes only when
@@ -597,7 +699,7 @@ class Fixtures:
             if self.dnd_before == "off":
                 notifications("setDnd", "off")
             if self.dnd_before:
-                self.dnd_after = notifications("dndState")
+                self.dnd_after = dnd_state()
                 if self.dnd_before == "off" and self.dnd_after != "off":
                     raise RuntimeError("do-not-disturb reads %r" % self.dnd_after)
 
@@ -685,8 +787,9 @@ def precondition(t, st, lay, ws, geo):
     on_ws = clients_on(ws)
     # Checked before every gesture, not once per run: a run takes minutes,
     # and a swipe must never land on the lock screen or a call.
-    if screen_locked():
-        problems.append("the screen is locked")
+    locked = lock_problem()
+    if locked:
+        problems.append(locked)
     if any(n in ns for n in CALL_NS):
         problems.append("a call's screen is up")
     if "osk" in ns:
@@ -1029,8 +1132,9 @@ def main():
     geo = Geometry()
     if geo.transform != 0:
         sys.exit("the display is rotated (transform %s): turn rotation back first" % geo.transform)
-    if screen_locked():
-        sys.exit("the screen is locked")
+    locked = lock_problem()
+    if locked:
+        sys.exit("phone-gesture-test: %s; not starting" % locked)
     out = a.out or os.path.expanduser(time.strftime("~/.cache/phone-gesture-test/run-%Y%m%d-%H%M%S"))
     os.makedirs(out, exist_ok=True)
     print("phone-gesture-test: %d tests on %s (%dx%d logical, scale %g). The screen is taken over until the end."
@@ -1041,7 +1145,7 @@ def main():
     fx = Fixtures(a.keep_tiles, not a.loud)
     finger = None
     results = []
-    interrupted = None
+    interrupted = error = None
     try:
         fx.tiles()
         fx.workspaces()
@@ -1061,12 +1165,13 @@ def main():
                    "ERROR": log.get("error", ""), "INCONCLUSIVE": log.get("note", ""),
                    "FAIL": log.get("note", "")}.get(log["result"], "")
             say("%s %-38s %s%s" % (t["id"], t["name"], log["result"], "  " + why if why else ""))
-        if fx.history_before is not None:
-            fx.forget_notifications()
+        fx.forget_notifications()
     except KeyboardInterrupt:
         interrupted = "SIGINT"
     except SystemExit as e:  # end_on_signals
         interrupted = signal.Signals(e.code - 128).name if isinstance(e.code, int) and e.code > 128 else str(e.code)
+    except Exception as e:  # a setup step (tiles, workspaces, quiet, the finger, the app): one line, and results.json
+        error = str(e) if isinstance(e, (RuntimeError, OSError)) else "%s: %s" % (type(e).__name__, e)
     finally:
         # The cleanup runs to its end: a second Ctrl-C, or the SIGHUP that
         # follows a SIGTERM when the session goes, mustn't cut it short (sh()
@@ -1082,6 +1187,7 @@ def main():
         "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "tiles": "owner's" if a.keep_tiles else "package default",
         "interrupted": interrupted,
+        "error": error,
         "do_not_disturb": {"before": fx.dnd_before, "during": fx.dnd_during, "after": fx.dnd_after},
         "notifications": {"posted": fx.posted, "owner_history_kept": fx.history_kept},
         "cleanup": {"errors": fx.restore_errors, "touch_helper_left_running": bool(finger and finger.left_running)},
@@ -1092,10 +1198,14 @@ def main():
     with open(os.path.join(out, "results.json"), "w") as f:
         json.dump(summary, f, indent=2)
     if fx.history_kept is False:
-        say("WARNING: a notification history file from before the run is gone")
+        say("WARNING: a notification the service kept before the run is gone")
     for e in fx.restore_errors:
         say("WARNING: not put back, %s (the next run tries again; or --cleanup)" % e)
     passed = sum(r["result"] == "PASS" for r in results)
+    if error:
+        say("stopped after %d of %d tests: %s; everything put back; details in %s"
+            % (len(results), len(tests), error, out))
+        return 2
     if interrupted:
         say("stopped by %s after %d of %d tests, everything put back; details in %s"
             % (interrupted, len(results), len(tests), out))
