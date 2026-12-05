@@ -21,9 +21,11 @@ import "SwitcherModel.js" as SwitcherModel
 // own screen" gives it one back.
 //
 // A capture Hyprland fails ends for good, and the card stayed empty: each
-// card starts it again, and keeps its window's last picture (a still, at the
-// card's size) to show until its capture has a frame, also when the card is
-// rebuilt after another window closed.
+// card starts it again, and keeps a still of its window to show until its
+// capture has a frame, also when the card is rebuilt after another window
+// closed. The still is taken at a capture's first frame, at the card's
+// logical size, so it is the window as it was the last time recent apps
+// were open.
 //
 // On its side (TOUCH-PLAN 2.4: 1040x480) a card keeps the screen's shape,
 // so its preview isn't stretched, and the bottom actions keep their row.
@@ -54,8 +56,8 @@ Item {
     return list
   }
 
-  // Each open window's last picture (SwitcherModel's stills); a window that
-  // closed takes its still with it.
+  // Each open window's still from the last time recent apps were open
+  // (SwitcherModel's stills); a window that closed takes its still with it.
   property var stills: []
   onWindowsChanged: stills = SwitcherModel.prunedStills(stills, windows)
   function keepStill(toplevel, result) {
@@ -393,13 +395,21 @@ Item {
           function onOpenedChanged() { slot.retries = 0; slot.resting = false }
         }
 
-        // The capture's frame as this window's still, at the card's size.
+        // The capture's frame as this window's still, at the card's logical
+        // size in pixels. grabToImage renders targetSize times the window's
+        // pixel ratio (Qt 6.12), so the target is the logical size divided by
+        // the ratio. A still is an uncompressed image at 4 bytes a pixel, kept
+        // until its window closes: about 0.7 MB on a Pixel 9a (a card of
+        // 292x606) and 0.9 MB on a 7 Pro. Grabbed at the card's size times the
+        // ratio, it came out the ratio squared bigger, about 36 MB on the 9a.
+        // It shows for a second at most, until the capture has a frame.
         function keepStill() {
           if (!capture.hasContent || capture.width <= 0 || capture.height <= 0) return
           var w = slot.modelData
+          var ratio = Math.max(1, Screen.devicePixelRatio)
           capture.grabToImage(function(result) { root.keepStill(w, result) },
-                              Qt.size(Math.round(capture.width * Screen.devicePixelRatio),
-                                      Math.round(capture.height * Screen.devicePixelRatio)))
+                              Qt.size(Math.max(1, Math.round(capture.width / ratio)),
+                                      Math.max(1, Math.round(capture.height / ratio))))
         }
 
         // The app's name, one line, centred over the card.

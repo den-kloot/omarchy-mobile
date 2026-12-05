@@ -414,6 +414,16 @@ Item {
       caps[0].hasContent = true
       tryVerify(function() { return sw.stillUrl(b) !== "" }, 3000, "b's frame kept as its still")
       compare(sw.stillUrl(a), "", "a gave no frame")
+      // At the card's logical size, not times the pixel ratio: a still is an
+      // uncompressed image kept until its window closes (test/switcher-touch
+      // runs at a pixel ratio of 2, so the two differ).
+      verify(Screen.devicePixelRatio > 1, "the test runs at a pixel ratio above 1")
+      var kept = stillOf(caps[0])
+      tryVerify(function() { return kept.status === Image.Ready }, 2000, "b's still loads")
+      // grabToImage renders its target size times the pixel ratio, so the
+      // still's pixels are the card's logical size, give or take the rounding.
+      fuzzyCompare(kept.implicitWidth, caps[0].width, Screen.devicePixelRatio, "the still is as wide as the card, in logical pixels")
+      fuzzyCompare(kept.implicitHeight, caps[0].height, Screen.devicePixelRatio, "and as tall")
 
       // Next time b's window gives nothing (it drew nothing off screen): its still.
       sw.close()
