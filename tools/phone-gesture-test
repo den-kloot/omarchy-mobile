@@ -282,6 +282,21 @@ def state():
     return json.loads(qs("state"))
 
 
+def wifi_list():
+    """What the Wi-Fi page says about its list: whether it shows its last row
+    (`listAtEnd`; None from a shell that doesn't say) and a digest of its
+    rows, to tell whether a scan changed them. Only
+    these are kept: the answer itself names networks."""
+    try:
+        p = json.loads(qs("wifiPanel"))
+        at_end = p.get("listAtEnd")
+        rows = [p.get("connected"), [a.get("ssid") for a in p.get("available") or []], p.get("savedOutOfRange")]
+    except (RuntimeError, ValueError, AttributeError, TypeError):
+        return {"at_end": None, "rows": None}
+    return {"at_end": at_end if isinstance(at_end, bool) else None,
+            "rows": hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:12]}
+
+
 def notifications(method, arg=None):
     """The Omarchy shell's notification service, through its own IPC target."""
     return sh("qs", "ipc", "-p", OMARCHY_SHELL, "call", "notifications", method, *([arg] if arg else [])).strip()
@@ -831,6 +846,37 @@ def precondition(t, st, lay, ws, geo):
     return problems
 
 
+def list_problem(t, page, png, geo, log):
+    """Why 03 or 04 can't run on this list, or None. They are about the strip
+    and the end of the list, so they only mean something when the list has
+    rows below the strip to scroll up. The page says so itself (`listAtEnd`):
+    the picture can't tell a list that ends just above the strip from one cut
+    off there. The older rule, the list's last line within 110 px of the
+    page's bottom, still holds, and is all an older shell gets."""
+    if t["gesture"] not in ("last-row", "body"):
+        return None
+    listed = wifi_list()
+    log["list_at_end"], log["rows_before"] = listed["at_end"], listed["rows"]
+    if listed["at_end"] is True:
+        return "nothing to scroll: the list shows its last row (needs more networks in range)"
+    try:
+        reach = page["y"] + page["h"] - last_row_y(png, page, geo)
+    except RuntimeError as e:
+        return str(e)
+    log["list_reach"] = round(reach)
+    if reach > 110:
+        return ("the list ends %d px above the page's bottom, too short to reach the strip"
+                " (needs more networks in range)" % reach)
+    return None
+
+
+def rows_changed(log):
+    """The Wi-Fi rows differed before and after the gesture. The page builds
+    a new list then, which starts at its top (#1284), so a scroll the finger
+    made is gone from the picture after it."""
+    return None not in (log.get("rows_before"), log.get("rows_after")) and log["rows_before"] != log["rows_after"]
+
+
 # Evidence is computed from the pixels, never judged: a region's row profile
 # (the mean grey of each panel row) before and after a drag, and the upward
 # shift that best lines the two up. A list that scrolled with the finger
@@ -1036,17 +1082,10 @@ def run_test(t, fx, finger, geo, out_dir, record):
     if log["temp_ready"] is not None and log["temp_ready"] > THERMAL_LIMIT:
         problems.append("the phone stayed at %.0f C, above %.0f C, where touches arrive late"
                         % (log["temp_ready"], THERMAL_LIMIT))
-    # 03 and 04 are about the strip and the end of the list: they only mean
-    # something when the list reaches the strip.
-    if not problems and t["gesture"] in ("last-row", "body") and page:
-        try:
-            reach = page["y"] + page["h"] - last_row_y(before, page, geo)
-            log["list_reach"] = round(reach)
-            if reach > 110:
-                problems.append("the list ends %d px above the page's bottom, too short to reach the strip"
-                                " (needs more networks in range)" % reach)
-        except RuntimeError as e:
-            problems.append(str(e))
+    if not problems and page:
+        problem = list_problem(t, page, before, geo, log)
+        if problem:
+            problems.append(problem)
     log["precondition"] = {"ok": not problems, "problems": problems}
     if problems:
         log["result"] = "SKIP"
@@ -1058,6 +1097,8 @@ def run_test(t, fx, finger, geo, out_dir, record):
         time.sleep(1.8)
         log["state_after"] = state()
         log["layers_after"] = layers(geo)
+        if "rows_before" in log:
+            log["rows_after"] = wifi_list()["rows"]
         log["got"] = {k: log["state_after"].get(k) for k in t["want"]}
         log["result"], log["recents"] = gesture_result(t, log["got"], log["layers_after"])
         if log["recents"]:
@@ -1079,6 +1120,9 @@ def run_test(t, fx, finger, geo, out_dir, record):
                            " (dragged %d px, moved %d px%s)" % (ev["dragged"], ev["moved"],
                            "; rows that look alike line up as well at %s px"
                            % ", ".join(map(str, ev["also_lines_up_at"])) if "also_lines_up_at" in ev else ""))
+            if rows_changed(log):
+                log["note"] += ("; a scan changed the list's rows during the test, and the page then"
+                                " shows the list from its top again")
     if rec:
         time.sleep(0.6)
         rec.send_signal(signal.SIGINT)

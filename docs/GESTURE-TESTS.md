@@ -81,7 +81,12 @@ Nothing in a test depends on the device, its screen size or the user's setup
   unmoved; otherwise the result is **INCONCLUSIVE**, with the numbers in the
   log. (How far a list can go depends on how much of it is left below, so
   the rule doesn't ask for a share of the drag. A touch that never arrived
-  moves nothing, and rows a scan adds push the list down, not up.) Rows that
+  moves nothing, and rows a scan adds push the list down, not up.) A scan
+  that changes the Wi-Fi rows during 03 or 04 gives the page a new list,
+  which starts at its top again ([#1284](https://github.com/derekross/omamobile/issues/1284)),
+  so the scroll is gone from the after picture: the suite compares a digest
+  of the rows before and after (`rows_before`, `rows_after`; never the
+  names) and says so in the INCONCLUSIVE note. Rows that
   look alike (network names of one length, identical notifications) line up
   almost as well a whole number of rows apart: the suite then takes the
   shift nearest the drag, logs the others (`also_lines_up_at`), and passes
@@ -97,10 +102,15 @@ Nothing in a test depends on the device, its screen size or the user's setup
   shell answering `false` to `omarchy-shell lock isLocked` (no answer, or any
   other, counts as locked: a swipe must never land on the lock screen) and
   no call's screen up (`omamobile-call`, `omamobile-call-top`). These are
-  checked before every gesture, since a run takes minutes. 03 and 04 also need the
-  Wi-Fi list to reach the strip (they are about the end of the list); with
-  only a few networks in range it doesn't. A failed precondition is a
-  **SKIP**, neither a pass nor a fail.
+  checked before every gesture, since a run takes minutes. 03 and 04 also need
+  rows below the strip to scroll up (they are about the end of the list).
+  The page says whether its list shows its last row (`listAtEnd` in
+  `shell call omamobile.quicksettings wifiPanel`), since the picture can't
+  tell a list that ends just above the strip from one cut off there; if it
+  does, the test is a SKIP, "nothing to scroll". The list's last line must
+  also be within 110 px of the page's bottom, which is all a shell without
+  `listAtEnd` is checked for. A failed precondition is a **SKIP**, neither
+  a pass nor a fail.
 
 `tests/phone-gesture-test` checks this arithmetic in CI, without a phone.
 
@@ -181,7 +191,9 @@ notifications included: look before you share them.
 ## Limits
 
 - 03 and 04 need more networks in range than fit on the page. A phone with
-  only a few in range SKIPs them.
+  only a few in range SKIPs them. With many in range, scans keep changing
+  the rows, and a change between the drag and the after picture makes the
+  test INCONCLUSIVE (#1284); run it again.
 - 03 finds the last network row as the lowest line of light text in the list,
   so it assumes a dark theme.
 - 05 starts at half the screen's height, where the shade card's header is

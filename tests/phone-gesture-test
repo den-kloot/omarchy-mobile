@@ -10,7 +10,9 @@
 # notifications read the way the shade reads them (Omarchy 4.5's live.json
 # and history.json, 4.0's files), do-not-disturb through the service's real
 # calls (4.5 isDnd, 4.0 dndState), the lock check that goes on only for
-# "false", and the cleanup: a hang-up ends a run through it, the sudo
+# "false", whether 03 and 04 have rows to scroll (the page's listAtEnd, else
+# the older rule from the picture) and a digest of the rows that never keeps
+# a network's name, and the cleanup: a hang-up ends a run through it, the sudo
 # password never reaches a child or the helper's stdin, and what a run that
 # couldn't clean up left is put back at the next start. Last, the whole tool
 # against stand-in commands: no answer to the lock check refuses the run, and
@@ -134,6 +136,68 @@ m.clients_on = lambda ws: [{"class": "gesture-test"}]
 check(m.precondition(t["07"], open_wifi, [app_page, strip], "8", geo) == [], "over an app: the page ends where the home strip begins")
 check(m.precondition(t["07"], open_wifi, [home_page, strip], "8", geo) != [], "over an app: a page over the strip is refused")
 check(m.precondition(t["07"], open_wifi, [app_page], "8", geo) != [], "over an app: no home strip is refused")
+# 03 and 04 need a list with rows below the strip. The page's own answer
+# (listAtEnd in wifiPanel) decides; a shell that doesn't give it, or gives
+# no answer, falls back to where the list's last line is (55 px above the
+# page's bottom on the 9a, 4 December, with a list that fitted). Only a
+# digest of the rows is kept, never a network's name.
+panel = {"answer": None}
+
+
+def panel_qs(method, arg=""):
+    if method != "wifiPanel":
+        return ""
+    if isinstance(panel["answer"], Exception):
+        raise panel["answer"]
+    return panel["answer"]
+
+
+def answer(**kw):
+    return json.dumps(dict({"connected": "Example", "available": [{"ssid": "Example 2", "signal": 60}],
+                            "savedOutOfRange": ["Example 3"]}, **kw))
+
+
+saved_qs, saved_last_row = m.qs, m.last_row_y
+m.qs, m.last_row_y = panel_qs, lambda png, page, geo: 909 - 55
+for given, want in ((answer(listAtEnd=True), True), (answer(listAtEnd=False), False), (answer(), None),
+                    (answer(listAtEnd="yes"), None), ("", None), ("[]", None), ('{"available": 3}', None),
+                    (RuntimeError("omarchy-shell shell call gave no answer in 30 s"), None)):
+    panel["answer"] = given
+    got = m.wifi_list()
+    check(got["at_end"] is want and "Example" not in json.dumps(got),
+          "the page's answer %r: at its end %s, no network named" % (given, want))
+panel["answer"] = answer(listAtEnd=False)
+one = m.wifi_list()["rows"]
+panel["answer"] = answer(listAtEnd=True)
+check(m.wifi_list()["rows"] == one, "the rows' digest doesn't change with the scroll position")
+panel["answer"] = answer(listAtEnd=False, available=[{"ssid": "Example 4", "signal": 60}])
+check(m.wifi_list()["rows"] != one, "a network a scan found changes the digest")
+for tid in ("03", "04"):
+    log = {}
+    panel["answer"] = answer(listAtEnd=True)
+    why = m.list_problem(t[tid], home_page, None, geo, log)
+    check(why and why.startswith("nothing to scroll: the list shows its last row") and log["list_at_end"] is True
+          and "list_reach" not in log, "%s: a list that shows its last row is a SKIP, nothing to scroll" % tid)
+    log = {}
+    panel["answer"] = answer(listAtEnd=False)
+    check(m.list_problem(t[tid], home_page, None, geo, log) is None and log["list_at_end"] is False
+          and log["list_reach"] == 55 and log["rows_before"] == one, "%s: a list with rows below runs" % tid)
+    log = {}
+    panel["answer"] = answer()
+    check(m.list_problem(t[tid], home_page, None, geo, log) is None and log["list_at_end"] is None
+          and log["list_reach"] == 55, "%s: a shell that doesn't say keeps the older rule: the last line 55 px up runs" % tid)
+m.last_row_y = lambda png, page, geo: 909 - 439
+check("too short to reach the strip" in m.list_problem(t["03"], home_page, None, geo, {}),
+      "a shell that doesn't say: a list ending 439 px up is a SKIP, as before")
+panel["answer"] = answer(listAtEnd=False)
+check("too short to reach the strip" in m.list_problem(t["03"], home_page, None, geo, {}),
+      "the pixel rule still holds when the page says there are rows below")
+check(m.list_problem(t["01"], home_page, None, geo, {}) is None, "other tests don't ask about the list")
+check(m.rows_changed({"rows_before": "a", "rows_after": "b"}) and not m.rows_changed({"rows_before": "a", "rows_after": "a"})
+      and not m.rows_changed({"rows_before": "a", "rows_after": None}) and not m.rows_changed({}),
+      "rows that changed during a test are noted only when both digests are known")
+m.qs, m.last_row_y = saved_qs, saved_last_row
+
 m.clients_on = lambda ws: []
 sheet = {"opened": True, "media": None}
 check(m.precondition(t["06"], dict(sheet, notifications=3), [], "9", geo) != [], "the list scroll needs 6 notifications")
