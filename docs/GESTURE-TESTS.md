@@ -104,13 +104,13 @@ Nothing in a test depends on the device, its screen size or the user's setup
   no call's screen up (`omamobile-call`, `omamobile-call-top`). These are
   checked before every gesture, since a run takes minutes. 03 and 04 also need
   rows below the strip to scroll up (they are about the end of the list).
-  The page says whether its list shows its last row (`listAtEnd` in
-  `shell call omamobile.quicksettings wifiPanel`), since the picture can't
-  tell a list that ends just above the strip from one cut off there; if it
-  does, the test is a SKIP, "nothing to scroll". The list's last line must
-  also be within 110 px of the page's bottom, which is all a shell without
-  `listAtEnd` is checked for. A failed precondition is a **SKIP**, neither
-  a pass nor a fail.
+  The page says whether its list shows its last row (`listAtEnd` in `shell
+  call omamobile.quicksettings wifiPanel`, from #1298 on), since the picture
+  can't tell a list that ends just above the strip from one cut off there;
+  if it does, the test is a SKIP, "nothing to scroll". The list's last line
+  must also be within 110 px of the page's bottom, which is all a shell
+  without `listAtEnd` is checked for. A failed precondition is a **SKIP**,
+  neither a pass nor a fail.
 
 `tests/phone-gesture-test` checks this arithmetic in CI, without a phone.
 
