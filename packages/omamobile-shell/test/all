@@ -395,7 +395,7 @@ if grep -nE 'property +[a-z]+ +(top|bottom|left|right|horizontalCenter|verticalC
 # home screen's dock is covered.
 grep -cF 'onPositionChanged: function(mouse) { drag.offset = Math.min(0, mouse.y - startY) }' "$qs" >/dev/null || fail "the shade's card follows a swipe up"
 grep -cF 'interactive: contentHeight > height + 1' "$qs" >/dev/null || fail "a short notification list leaves the swipe to the card"
-home_strip=$(sed -n 's/^ *readonly property int touch: //p' plugins/omamobile.launcher/Launcher.qml | head -n 1)
+home_strip=$(sed -n 's/^ *readonly property int touch: //p' plugins/omamobile.launcher/Launcher.qml | sed -n 1p)
 [ -n "$home_strip" ] || fail "the launcher's home strip height (touch) is found"
 for panel in plugins/omamobile.quicksettings/WifiPanel.qml plugins/omamobile.quicksettings/BluetoothPanel.qml; do
   grep -cF 'else if (swipeY < -24) root.close()' "$panel" >/dev/null || fail "$(basename "$panel" .qml) closes on a swipe up from its bottom edge"
