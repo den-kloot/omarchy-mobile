@@ -23,9 +23,10 @@ import "SwitcherModel.js" as SwitcherModel
 // A capture Hyprland fails ends for good, and the card stayed empty: each
 // card starts it again, and keeps a still of its window to show until its
 // capture has a frame, also when the card is rebuilt after another window
-// closed. The still is taken at a capture's first frame, at the card's
-// logical size, so it is the window as it was the last time recent apps
-// were open.
+// closed. The still is taken at each first frame a capture gets, at about
+// the card's logical size: this opening's, when a frame came before the
+// failure (the keyboard case), and otherwise the one from the last time
+// recent apps were open.
 //
 // On its side (TOUCH-PLAN 2.4: 1040x480) a card keeps the screen's shape,
 // so its preview isn't stretched, and the bottom actions keep their row.
@@ -56,7 +57,7 @@ Item {
     return list
   }
 
-  // Each open window's still from the last time recent apps were open
+  // Each open window's still, from the latest first frame its capture got
   // (SwitcherModel's stills); a window that closed takes its still with it.
   property var stills: []
   onWindowsChanged: stills = SwitcherModel.prunedStills(stills, windows)
@@ -395,14 +396,16 @@ Item {
           function onOpenedChanged() { slot.retries = 0; slot.resting = false }
         }
 
-        // The capture's frame as this window's still, at the card's logical
-        // size in pixels. grabToImage renders targetSize times the window's
-        // pixel ratio (Qt 6.12), so the target is the logical size divided by
-        // the ratio. A still is an uncompressed image at 4 bytes a pixel, kept
-        // until its window closes: about 0.7 MB on a Pixel 9a (a card of
-        // 292x606) and 0.9 MB on a 7 Pro. Grabbed at the card's size times the
-        // ratio, it came out the ratio squared bigger, about 36 MB on the 9a.
-        // It shows for a second at most, until the capture has a frame.
+        // The capture's frame as this window's still, at about the card's
+        // logical size in pixels. grabToImage renders targetSize times the
+        // window's pixel ratio (Qt 6.12), so the target is the logical size
+        // divided by the screen's ratio. A still is an uncompressed image at 4
+        // bytes a pixel, kept until its window closes. Measured on a Pixel 9a,
+        // where the card's picture is 288x590, the screen's ratio is 3 and the
+        // window draws at 2.67: a still of 256x525 pixels, 0.5 MB. Grabbed at
+        // the card's size times the ratio it came out 2304x4720, 43.5 MB a
+        // window, and nine windows added about 400 MB to the shell.
+        // It shows for about a second, until the capture has a frame again.
         function keepStill() {
           if (!capture.hasContent || capture.width <= 0 || capture.height <= 0) return
           var w = slot.modelData

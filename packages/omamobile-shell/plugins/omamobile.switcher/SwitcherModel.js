@@ -127,8 +127,8 @@ function appName(appId, title, entries) {
   return c || "App"
 }
 
-// Recent apps' stills: a picture of each open window from the last time
-// recent apps were open, as a list of { window, still } pairs (a window is
+// Recent apps' stills: a picture of each open window from the latest first
+// frame its capture got, as a list of { window, still } pairs (a window is
 // the toplevel object itself, so the pair goes when the window does). A card
 // shows its window's still until its own capture has a frame.
 function stillOf(stills, w) {
